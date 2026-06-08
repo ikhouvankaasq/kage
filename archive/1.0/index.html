@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KAGE - Silhouette Hack & Slash</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #ffffff;
+            color: #000000;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.15);
+        }
+        canvas {
+            background-color: #ffffff;
+            border: 6px solid #000000;
+            display: block;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            right: 20px;
+            display: flex;
+            justify-content: space-between;
+            font-weight: bold;
+            font-size: 18px;
+            pointer-events: none;
+        }
+        .ui-element {
+            background: rgba(255, 255, 255, 0.85);
+            padding: 5px 10px;
+            border: 2px solid #000000;
+        }
+        #instructions {
+            margin-top: 15px;
+            text-align: center;
+            font-size: 14px;
+            max-width: 800px;
+            line-height: 1.4;
+        }
+        .screen-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #ffffff;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+        }
+        .screen-overlay h1 {
+            font-size: 64px;
+            margin: 0 0 10px 0;
+            letter-spacing: 10px;
+        }
+        .screen-overlay p {
+            font-size: 18px;
+            margin: 0 0 30px 0;
+        }
+        .btn {
+            background: #000000;
+            color: #ffffff;
+            border: 2px solid #000000;
+            padding: 10px 25px;
+            font-size: 18px;
+            font-family: inherit;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .btn:hover {
+            background: #ffffff;
+            color: #000000;
+        }
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="gameContainer">
+        <!-- Start Screen -->
+        <div id="startScreen" class="screen-overlay">
+            <h1>KAGE</h1>
+            <p>Slay the shadows. Reach the light.</p>
+            <button class="btn" onclick="startGame()">ENTER THE SHADOWS</button>
+        </div>
+
+        <!-- Game Over Screen -->
+        <div id="gameOverScreen" class="screen-overlay hidden">
+            <h1>DEFEATED</h1>
+            <p>You fell back into the dark.</p>
+            <button class="btn" onclick="restartGame()">TRY AGAIN</button>
+        </div>
+
+        <!-- Victory Screen -->
+        <div id="victoryScreen" class="screen-overlay hidden">
+            <h1>STAGE CLEAR</h1>
+            <p>The path has been cleared of impurity.</p>
+            <button class="btn" onclick="restartGame()">PLAY AGAIN</button>
+        </div>
+
+        <!-- In-game HTML HUD -->
+        <div id="ui">
+            <div class="ui-element" id="hpDisplay">HP: [||||||||||]</div>
+            <div class="ui-element" id="progressDisplay">PROGRESS: 0%</div>
+            <div class="ui-element" id="superDisplay">SUPER: READY (E/L)</div>
+        </div>
+
+        <canvas id="gameCanvas" width="900" height="450"></canvas>
+    </div>
+
+    <div id="instructions">
+        <strong>CONTROLS:</strong> A / D to Move | W or Space to Jump | Left-Click or J to Slash | Shift or K to Dash (Invulnerable) | E or L for Super Attack<br>
+        <strong>ENEMIES:</strong> Grunts (Standard), Stalkers (Fast Leapers), Brutes (Heavy Armor), Archers (Ranged Projectiles)
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// Game Engine Configs
+const GRAVITY = 0.6;
+const FLOOR_Y = 380;
+const STAGE_LENGTH = 5000; // Total scrolling width of the level
+
+let gameRunning = false;
+let cameraX = 0;
+let screenShake = 0;
+let superCooldownTimer = 0; // In frames (60fps)
+const SUPER_COOLDOWN_MAX = 60 * 60; // 60 seconds at 60 fps
+
+// Game State Containers
+let keys = {};
+let player;
+let enemies = [];
+let projectiles = [];
+let particles = [];
+let dashTrails = [];
+
+// Track predefined spawns so they only trigger once
+let enemySpawns = [
+    { x: 600, type: 'normal' },
+    { x: 800, type: 'fast' },
+    { x: 1100, type: 'normal' }, { x: 1200, type: 'archer' },
+    { x: 1500, type: 'big' },
+    { x: 1800, type: 'fast' }, { x: 1900, type: 'fast' },
+    { x: 2200, type: 'archer' }, { x: 2400, type: 'big' },
+    { x: 2700, type: 'normal' }, { x: 2800, type: 'fast' }, { x: 2900, type: 'archer' },
+    { x: 3300, type: 'big' }, { x: 3400, type: 'big' },
+    { x: 3800, type: 'fast' }, { x: 3900, type: 'fast' }, { x: 4000, type: 'archer' },
+    { x: 4300, type: 'big' }, { x: 4400, type: 'fast' }, { x: 4500, type: 'archer' }
+];
+let activeSpawns = [];
+
+// Keyboard Input Handlers
+window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; handleInstantInputs(e); });
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('mousedown', e => { if(gameRunning) player.attack(); });
+
+function handleInstantInputs(e) {
+    if (!gameRunning) return;
+    const key = e.key.toLowerCase();
+    if (key === 'k' || e.key === 'Shift') player.dash();
+    if (key === 'l' || key === 'e') player.useSuper();
+    if (key === 'j') player.attack();
+}
+
+// Entity Blueprint: Player
+class Player {
+    constructor() {
+        this.x = 100;
+        this.y = FLOOR_Y - 50;
+        this.width = 24;
+        this.height = 48;
+        this.vx = 0;
+        this.vy = 0;
+        this.speed = 5;
+        this.jumpForce = 13;
+        this.isGrounded = false;
+        
+        this.maxHp = 10;
+        this.hp = this.maxHp;
+        this.facing = 1; // 1 = Right, -1 = Left
+        
+        // Combat states
+        this.isAttacking = false;
+        this.attackTimer = 0;
+        this.attackDuration = 12; // frames
+        
+        this.isDashing = false;
+        this.dashTimer = 0;
+        this.dashDuration = 15;
+        this.dashCooldown = 0;
+        this.dashSpeed = 16;
+        
+        this.invulnerableTimer = 0;
+    }
+
+    update() {
+        // Cooldown decrements
+        if (this.dashCooldown > 0) this.dashCooldown--;
+        if (this.invulnerableTimer > 0) this.invulnerableTimer--;
+
+        // 1. Handle Dash State
+        if (this.isDashing) {
+            this.dashTimer--;
+            this.vx = this.facing * this.dashSpeed;
+            this.vy = 0; // Freeze gravity while dashing
+            
+            // Spawn aesthetic dash smoke trail
+            if (this.dashTimer % 2 === 0) {
+                dashTrails.push({
+                    x: this.x, y: this.y, width: this.width, height: this.height, opacity: 0.5
+                });
+            }
+
+            if (this.dashTimer <= 0) {
+                this.isDashing = false;
+                this.vx = 0;
+            }
+        } else {
+            // 2. Standard Horizontal Movement
+            if (keys['a'] || keys['arrowleft']) {
+                this.vx = -this.speed;
+                this.facing = -1;
+            } else if (keys['d'] || keys['arrowright']) {
+                this.vx = this.speed;
+                this.facing = 1;
+            } else {
+                this.vx *= 0.7; // Friction deceleration
+            }
+
+            // 3. Jump Logic
+            if ((keys['w'] || keys[' ' || keys['arrowup']]) && this.isGrounded) {
+                this.vy = -this.jumpForce;
+                this.isGrounded = false;
+                spawnParticles(this.x + this.width/2, FLOOR_Y, 8);
+            }
+        }
+
+        // Apply physics forces
+        if (!this.isDashing) {
+            this.vy += GRAVITY;
+        }
+        
+        this.x += this.vx;
+        this.y += this.vy;
+
+        // Stage bounds and Floor collision
+        if (this.y >= FLOOR_Y - this.height) {
+            this.y = FLOOR_Y - this.height;
+            this.vy = 0;
+            this.isGrounded = true;
+        }
+        if (this.x < 0) this.x = 0;
+        if (this.x > STAGE_LENGTH - this.width) this.x = STAGE_LENGTH - this.width;
+
+        // Process Attack Animation frame ticks
+        if (this.isAttacking) {
+            this.attackTimer--;
+            if (this.attackTimer <= 0) this.isAttacking = false;
+        }
+    }
+
+    draw() {
+        ctx.fillStyle = '#000000';
+        
+        // Blink visual processing if invulnerable
+        if (this.invulnerableTimer > 0 && Math.floor(this.invulnerableTimer / 3) % 2 === 0) {
+            // Skip rendering frame to create standard retro flicker
+        } else {
+            ctx.fillRect(this.x - cameraX, this.y, this.width, this.height);
+            
+            // Eye slice detail (pure white line inside silhouette showing face direction)
+            ctx.fillStyle = '#ffffff';
+            let eyeX = this.facing === 1 ? this.x - cameraX + 14 : this.x - cameraX + 4;
+            ctx.fillRect(eyeX, this.y + 10, 6, 3);
+        }
+
+        // Render Sword Slash Arc
+        if (this.isAttacking) {
+            ctx.fillStyle = '#000000';
+            ctx.beginPath();
+            if (this.facing === 1) {
+                ctx.arc(this.x - cameraX + this.width, this.y + this.height/2, 45, -Math.PI/3, Math.PI/3);
+                ctx.lineTo(this.x - cameraX + this.width, this.y + this.height/2);
+            } else {
+                ctx.arc(this.x - cameraX, this.y + this.height/2, 45, Math.PI - Math.PI/3, Math.PI + Math.PI/3);
+                ctx.lineTo(this.x - cameraX, this.y + this.height/2);
+            }
+            ctx.fill();
+        }
+    }
+
+    attack() {
+        if (this.isAttacking || this.isDashing) return;
+        this.isAttacking = true;
+        this.attackTimer = this.attackDuration;
+
+        // Build hitbox geometry for the sword slash strike
+        let attackRange = 55;
+        let hitbox = {
+            x: this.facing === 1 ? this.x + this.width : this.x - attackRange,
+            y: this.y - 10,
+            width: attackRange,
+            height: this.height + 20
+        };
+
+        // Check weapon intersections against existing enemies
+        enemies.forEach(enemy => {
+            if (checkRectCollision(hitbox, enemy)) {
+                enemy.takeDamage(1, this.facing);
+            }
+        });
+    }
+
+    dash() {
+        if (this.dashCooldown > 0 || this.isDashing) return;
+        this.isDashing = true;
+        this.dashTimer = this.dashDuration;
+        this.dashCooldown = 30; // 0.5s pause between dashes
+        this.invulnerableTimer = this.dashDuration; // Safe during dash execution
+        spawnParticles(this.x + this.width/2, this.y + this.height/2, 6);
+    }
+
+    useSuper() {
+        if (superCooldownTimer > 0) return;
+        
+        superCooldownTimer = SUPER_COOLDOWN_MAX;
+        screenShake = 25;
+
+        // Trigger Screen-wide instant slash particle geometry
+        particles.push({
+            type: 'superLine',
+            y: this.y + this.height/2,
+            life: 20
+        });
+
+        // Damaging calculations for all visible entities on camera screen space
+        enemies.forEach(enemy => {
+            if (enemy.x >= cameraX && enemy.x <= cameraX + canvas.width) {
+                enemy.takeDamage(4, enemy.x > this.x ? 1 : -1);
+            }
+        });
+    }
+
+    takeDamage(amount) {
+        if (this.invulnerableTimer > 0 || !gameRunning) return;
+        
+        this.hp -= amount;
+        this.invulnerableTimer = 45; // I-frames cushion window
+        screenShake = 12;
+        spawnParticles(this.x + this.width/2, this.y + this.height/2, 15);
+
+        if (this.hp <= 0) {
+            this.hp = 0;
+            endGame(false);
+        }
+    }
+}
+
+// Entity Blueprint: Enemies
+class Enemy {
+    constructor(x, type) {
+        this.x = x;
+        this.type = type;
+        this.vy = 0;
+        this.vx = 0;
+        this.isGrounded = false;
+        this.knockbackX = 0;
+        this.stateTimer = 0;
+
+        // Custom balancing config sheets across dynamic unit variants
+        switch (type) {
+            case 'fast':
+                this.width = 20;
+                this.height = 36;
+                this.y = FLOOR_Y - this.height;
+                this.hp = 1;
+                this.speed = 4.2;
+                this.damage = 1;
+                break;
+            case 'big':
+                this.width = 45;
+                this.height = 70;
+                this.y = FLOOR_Y - this.height;
+                this.hp = 5;
+                this.speed = 1.2;
+                this.damage = 2;
+                break;
+            case 'archer':
+                this.width = 22;
+                this.height = 46;
+                this.y = FLOOR_Y - this.height;
+                this.hp = 2;
+                this.speed = 2.0;
+                this.damage = 1;
+                this.shootCooldown = 90;
+                break;
+            case 'normal':
+default:
+                this.width = 24;
+                this.height = 46;
+                this.y = FLOOR_Y - this.height;
+                this.hp = 2;
+                this.speed = 2.2;
+                this.damage = 1;
+                break;
+        }
+    }
+
+    update() {
+        // Decelerate internal knockback modifiers
+        this.knockbackX *= 0.85;
+
+        // Basic structural AI Tracking Routine
+        let distanceToPlayer = player.x - this.x;
+        let direction = Math.sign(distanceToPlayer);
+
+        if (this.type === 'archer') {
+            // Ranged Archer tactical distance positioning behavior loops
+            if (Math.abs(distanceToPlayer) > 350) {
+                this.vx = direction * this.speed;
+            } else if (Math.abs(distanceToPlayer) < 250) {
+                this.vx = -direction * this.speed; // Back away safely
+            } else {
+                this.vx = 0; // Maintain strategic distance matrix
+                this.shootCooldown--;
+                if (this.shootCooldown <= 0) {
+                    this.shoot();
+                    this.shootCooldown = 120 + Math.random() * 60;
+                }
+            }
+        } else if (this.type === 'fast') {
+            // Fast unit tracking behavior with random forward jumping capability
+            this.vx = direction * this.speed;
+            if (this.isGrounded && Math.abs(distanceToPlayer) < 200 && Math.random() < 0.02) {
+                this.vy = -10;
+                this.isGrounded = false;
+            }
+        } else {
+            // Normal & Giant standard tracking loops
+            this.vx = direction * this.speed;
+        }
+
+        // Apply external gravity environment logic
+        this.vy += GRAVITY;
+        
+        // Accumulate velocity components
+        this.x += this.vx + this.knockbackX;
+        this.y += this.vy;
+
+        // Structural world base boundaries
+        if (this.y >= FLOOR_Y - this.height) {
+            this.y = FLOOR_Y - this.height;
+            this.vy = 0;
+            this.isGrounded = true;
+        }
+
+        // Contact collision processing check directly against Player
+        if (checkRectCollision(this, player) && Math.abs(this.knockbackX) < 2) {
+            player.takeDamage(this.damage);
+        }
+    }
+
+    draw() {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(this.x - cameraX, this.y, this.width, this.height);
+
+        // Variant aesthetic identifiers (White accent elements on black silhouettes)
+        ctx.fillStyle = '#ffffff';
+        if (this.type === 'big') {
+            // Giant horizontal armor band plating
+            ctx.fillRect(this.x - cameraX + 4, this.y + 20, this.width - 8, 6);
+            ctx.fillRect(this.x - cameraX + 4, this.y + 35, this.width - 8, 6);
+        } else if (this.type === 'fast') {
+            // Aggressive triangular core design indicators
+            ctx.beginPath();
+            let centerX = this.x - cameraX + this.width/2;
+            ctx.moveTo(centerX - 4, this.y + 10);
+            ctx.lineTo(centerX + 4, this.y + 10);
+            ctx.lineTo(centerX, this.y + 18);
+            ctx.fill();
+        } else if (this.type === 'archer') {
+            // Quiver straps
+            ctx.fillRect(this.x - cameraX + 4, this.y + 15, this.width - 8, 3);
+        }
+    }
+
+    shoot() {
+        let dir = Math.sign(player.x - this.x);
+        projectiles.push(new Projectile(this.x + this.width/2, this.y + 15, dir));
+    }
+
+    takeDamage(amount, direction) {
+        this.hp -= amount;
+        this.knockbackX = direction * 12;
+        spawnParticles(this.x + this.width/2, this.y + this.height/2, 6);
+
+        if (this.hp <= 0) {
+            spawnParticles(this.x + this.width/2, this.y + this.height/2, 20);
+            enemies = enemies.filter(e => e !== this);
+            
+            // Check for endgame clear tracking condition parameters
+            if (player.x >= STAGE_LENGTH - 300 && enemies.length === 0) {
+                endGame(true);
+            }
+        }
+    }
+}
+
+// Entity Blueprint: Ranged Projectiles (Arrows)
+class Projectile {
+    constructor(x, y, dir) {
+        this.x = x;
+        this.y = y;
+        this.vx = dir * 7;
+        this.width = 20;
+        this.height = 3;
+    }
+    update() {
+        this.x += this.vx;
+        // Check collision vectors against player bounds geometry
+        if (checkRectCollision(this, player)) {
+            player.takeDamage(1);
+            return false; // Wipe out active projectile
+        }
+        // Despawn logic when tracking past camera limits
+        if (this.x < cameraX - 100 || this.x > cameraX + canvas.width + 100) return false;
+        return true;
+    }
+    draw() {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(this.x - cameraX, this.y, this.width, this.height);
+    }
+}
+
+// Helper Physics Utility Matrices
+function checkRectCollision(rect1, rect2) {
+    return rect1.x < rect2.x + rect2.width &&
+           rect1.x + rect1.width > rect2.x &&
+           rect1.y < rect2.y + rect2.height &&
+           rect1.y + rect1.height > rect2.y;
+}
+
+function spawnParticles(x, y, count) {
+    for (let i = 0; i < count; i++) {
+        particles.push({
+            type: 'shard',
+            x: x,
+            y: y,
+            vx: (Math.random() - 0.5) * 8,
+            vy: (Math.random() - 0.5) * 8,
+            size: Math.random() * 5 + 2,
+            life: Math.random() * 20 + 15
+        });
+    }
+}
+
+// Core Engine Loop Systems
+function update() {
+    if (!gameRunning) return;
+
+    // Tick down systems timers
+    if (superCooldownTimer > 0) superCooldownTimer--;
+    if (screenShake > 0) screenShake *= 0.9;
+
+    player.update();
+
+    // Dynamically manage tracking step calculations for game camera positioning window
+    let targetCamX = player.x - canvas.width / 3;
+    cameraX += (targetCamX - cameraX) * 0.1; // Fluid horizontal camera tracking lerp step
+    cameraX = Math.max(0, Math.min(cameraX, STAGE_LENGTH - canvas.width));
+
+    // Spatial spawn controller routine parsing
+    for (let i = enemySpawns.length - 1; i >= 0; i--) {
+        let spawn = enemySpawns[i];
+        if (spawn.x < cameraX + canvas.width + 200) {
+            enemies.push(new Enemy(spawn.x, spawn.type));
+            enemySpawns.splice(i, 1);
+        }
+    }
+
+    // Entity lists step execution
+    enemies.forEach(enemy => enemy.update());
+    projectiles = projectiles.filter(p => p.update());
+
+    // Update aesthetic dash trails array lists
+    dashTrails.forEach(t => t.opacity -= 0.05);
+    dashTrails = dashTrails.filter(t => t.opacity > 0);
+
+    // Update particle mechanics tracking nodes loops
+    particles.forEach(p => {
+        if (p.type === 'shard') {
+            p.x += p.vx;
+            p.y += p.vy;
+            p.vy += 0.1; // Light gravitational pull on physics shards
+            p.life--;
+        } else if (p.type === 'superLine') {
+            p.life--;
+        }
+    });
+    particles = particles.filter(p => p.life > 0);
+
+    // Final Stage-End Goal Tracking Clear Validation
+    if (player.x >= STAGE_LENGTH - 40 && enemies.length === 0) {
+        endGame(true);
+    }
+
+    updateUI();
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    // Execute Screen Shake physics simulation
+    if (screenShake > 0.5) {
+        let dx = (Math.random() - 0.5) * screenShake;
+        let dy = (Math.random() - 0.5) * screenShake;
+        ctx.translate(dx, dy);
+    }
+
+    // Render floor interface boundaries
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, FLOOR_Y, canvas.width, 6);
+
+    // Draw End Level Gate Goalpost Markings
+    let gateX = STAGE_LENGTH - 100 - cameraX;
+    ctx.fillRect(gateX, FLOOR_Y - 140, 8, 140);
+    ctx.fillRect(gateX + 40, FLOOR_Y - 140, 8, 140);
+    ctx.fillRect(gateX, FLOOR_Y - 140, 48, 8);
+
+    // Draw Entities
+    dashTrails.forEach(t => {
+        ctx.fillStyle = `rgba(0, 0, 0, ${t.opacity})`;
+        ctx.fillRect(t.x - cameraX, t.y, t.width, t.height);
+    });
+
+    player.draw();
+    enemies.forEach(enemy => enemy.draw());
+    projectiles.forEach(p => p.draw());
+
+    // Render floating particle arrays
+    particles.forEach(p => {
+        ctx.fillStyle = '#000000';
+        if (p.type === 'shard') {
+            ctx.fillRect(p.x - cameraX, p.y, p.size, p.size);
+        } else if (p.type === 'superLine') {
+            // Draw a massive artistic fullscreen slash cut visual structure
+            ctx.lineWidth = Math.min(p.life, 8);
+            ctx.beginPath();
+            ctx.moveTo(0, p.y - 40 + (p.life * 4));
+            ctx.lineTo(canvas.width, p.y + 40 - (p.life * 4));
+            ctx.stroke();
+        }
+    });
+
+    ctx.restore();
+}
+
+function updateUI() {
+    // Structural update for DOM element display nodes
+    let hpBar = "HP: [";
+    for(let i=0; i<player.maxHp; i++) {
+        hpBar += i < player.hp ? "|" : " ";
+    }
+    hpBar += "]";
+    document.getElementById('hpDisplay').innerText = hpBar;
+
+    let progress = Math.floor((player.x / STAGE_LENGTH) * 100);
+    document.getElementById('progressDisplay').innerText = `PROGRESS: ${progress}%`;
+
+    let superText = "SUPER: ";
+    if (superCooldownTimer <= 0) {
+        superText += "READY (E/L)";
+    } else {
+        let secsLeft = Math.ceil(superCooldownTimer / 60);
+        superText += `CHARGING (${secsLeft}s)`;
+    }
+    document.getElementById('superDisplay').innerText = superText;
+}
+
+function gameLoop() {
+    update();
+    draw();
+    requestAnimationFrame(gameLoop);
+}
+
+// Master Flow Lifecycle States
+function startGame() {
+    document.getElementById('startScreen').classList.add('hidden');
+    resetState();
+    gameRunning = true;
+}
+
+function restartGame() {
+    document.getElementById('gameOverScreen').classList.add('hidden');
+    document.getElementById('victoryScreen').classList.add('hidden');
+    resetState();
+    gameRunning = true;
+}
+
+function endGame(victory) {
+    gameRunning = false;
+    if (victory) {
+        document.getElementById('victoryScreen').classList.remove('hidden');
+    } else {
+        document.getElementById('gameOverScreen').classList.remove('hidden');
+    }
+}
+
+function resetState() {
+    cameraX = 0;
+    screenShake = 0;
+    superCooldownTimer = 0;
+    projectiles = [];
+    particles = [];
+    dashTrails = [];
+    enemies = [];
+    
+    // Hard refresh setup configurations
+    player = new Player();
+    
+    enemySpawns = [
+        { x: 600, type: 'normal' },
+        { x: 800, type: 'fast' },
+        { x: 1100, type: 'normal' }, { x: 1200, type: 'archer' },
+        { x: 1500, type: 'big' },
+        { x: 1800, type: 'fast' }, { x: 1900, type: 'fast' },
+        { x: 2200, type: 'archer' }, { x: 2400, type: 'big' },
+        { x: 2700, type: 'normal' }, { x: 2800, type: 'fast' }, { x: 2900, type: 'archer' },
+        { x: 3300, type: 'big' }, { x: 3400, type: 'big' },
+        { x: 3800, type: 'fast' }, { x: 3900, type: 'fast' }, { x: 4000, type: 'archer' },
+        { x: 4300, type: 'big' }, { x: 4400, type: 'fast' }, { x: 4500, type: 'archer' }
+    ];
+}
+
+// Run initiation wrapper bindings
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
